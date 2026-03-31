@@ -1,0 +1,161 @@
+{#
+  Шаблон генерации клавиатуры
+
+  @fileoverview Генерирует Python код для создания inline/reply клавиатуры
+  @param {string} keyboardType - Тип клавиатуры: 'inline', 'reply', 'none'
+  @param {array} buttons - Массив кнопок {action, text, url?, target?, id?, requestContact?, requestLocation?}
+  @param {object} keyboardLayout - Раскладка клавиатуры {autoLayout, columns, rows: [{buttonIds}]}
+  @param {boolean} oneTimeKeyboard - Скрыть после использования
+  @param {boolean} resizeKeyboard - Изменить размер под кнопки
+  @param {boolean} allowMultipleSelection - Разрешить множественный выбор
+  @param {string} multiSelectVariable - Имя переменной для хранения выборов
+  @param {string} nodeId - ID узла для callback_data
+  @param {array} conditionalMessages - Массив условий
+  @param {string} conditionalKeyboardVar - Имя переменной условной клавиатуры
+  @param {boolean} hasImage - Есть ли изображение
+  @param {string} imageUrl - URL изображения
+  @param {string} documentUrl - URL документа
+  @param {string} videoUrl - URL видео
+  @param {string} audioUrl - URL аудио
+  @param {string} parseMode - 'html' | 'markdown' | null
+  @param {string} indentLevel - Уровень отступа (по умолчанию '')
+#}
+
+{# ===== МАКРОСЫ ===== #}
+
+{%- macro calculateOptimalColumns(buttons, allowMultipleSelection=False) -%}
+{%- set total = buttons|length if buttons else 0 -%}
+{%- if allowMultipleSelection %}2{%- elif total >= 6 %}2{%- else %}1{%- endif -%}
+{%- endmacro -%}
+
+{%- macro generateAdjustCode(keyboardLayout, buttons, allowMultipleSelection=False, indent='') -%}
+{%- if keyboardLayout and not keyboardLayout.autoLayout and keyboardLayout.rows and keyboardLayout.rows|length > 0 -%}
+{%- set _m_counts = [] -%}
+{%- set _m_comments = [] -%}
+{%- for row in keyboardLayout.rows -%}
+  {%- if row.buttonIds and row.buttonIds|length > 0 -%}
+    {%- set _m_counts = _m_counts + [row.buttonIds|length] -%}
+    {%- set _m_comments = _m_comments + ['Ряд ' ~ loop.index ~ ': ' ~ row.buttonIds|join(', ')] -%}
+  {%- endif -%}
+{%- endfor -%}
+{%- if _m_counts|length > 0 %}
+{%- for comment in _m_comments %}
+{{ indent }}# {{ comment }}
+{%- endfor %}
+{{ indent }}builder.adjust({{ _m_counts|join(', ') }})
+{%- else -%}
+{%- set cols = calculateOptimalColumns(buttons, allowMultipleSelection) %}
+{{ indent }}builder.adjust({{ cols }})
+{%- endif -%}
+{%- elif keyboardLayout and keyboardLayout.autoLayout and keyboardLayout.columns %}
+{{ indent }}# Авто-раскладка: {{ keyboardLayout.columns }} колонок
+{{ indent }}builder.adjust({{ keyboardLayout.columns }})
+{%- else -%}
+{%- set cols = calculateOptimalColumns(buttons, allowMultipleSelection) %}
+{{ indent }}builder.adjust({{ cols }})
+{%- endif -%}
+{%- endmacro -%}
+
+{# ===== ЗНАЧЕНИЯ ПО УМОЛЧАНИЮ ===== #}
+{%- set keyboardType = keyboardType or 'reply' -%}
+{%- set buttons = buttons or [] -%}
+{%- set resizeKeyboard = false if (resizeKeyboard is defined and resizeKeyboard == false) else true -%}
+{%- set oneTimeKeyboard = oneTimeKeyboard or false -%}
+{%- set allowMultipleSelection = allowMultipleSelection or false -%}
+{%- set parseMode = formatMode or parseMode or 'none' -%}
+{%- set indent = indentLevel or '' -%}
+{%- set effectiveNodeId = shortNodeId or nodeId or 'unknown' -%}
+{%- set multiSelectVariable = multiSelectVariable or ('multi_select_' ~ effectiveNodeId) -%}
+{%- set hasMedia = (imageUrl is defined and imageUrl and (imageUrl|trim)|length > 0) or documentUrl or videoUrl or audioUrl -%}
+
+{# ===== ГЕНЕРАЦИЯ КЛАВИАТУРЫ ===== #}
+{%- if keyboardType == 'inline' and buttons|length > 0 %}
+{{ indent }}builder = InlineKeyboardBuilder()
+{%- if allowMultipleSelection and nodeId %}
+{{ indent }}# Инициализация состояния множественного выбора
+{{ indent }}if user_id not in user_data:
+{{ indent }}    user_data[user_id] = {}
+{{ indent }}saved_selections = []
+{{ indent }}if user_vars is defined and user_vars:
+{{ indent }}    for var_name, var_data in user_vars.items():
+{{ indent }}        if var_name == "{{ multiSelectVariable }}":
+{{ indent }}            if isinstance(var_data, dict) and "value" in var_data:
+{{ indent }}                selections_str = var_data["value"]
+{{ indent }}            elif isinstance(var_data, str):
+{{ indent }}                selections_str = var_data
+{{ indent }}            else:
+{{ indent }}                continue
+{{ indent }}            if selections_str and selections_str.strip():
+{{ indent }}                saved_selections = [sel.strip() for sel in selections_str.split(",") if sel.strip()]
+{{ indent }}                break
+{{ indent }}if "multi_select_{{ nodeId }}" not in user_data[user_id]:
+{{ indent }}    user_data[user_id]["multi_select_{{ nodeId }}"] = saved_selections.copy()
+{{ indent }}user_data[user_id]["multi_select_node"] = "{{ nodeId }}"
+{{ indent }}user_data[user_id]["multi_select_type"] = "{{ keyboardType }}"
+{{ indent }}user_data[user_id]["multi_select_variable"] = "{{ multiSelectVariable }}"
+{{ indent }}logging.info(f"Инициализировано состояние множественного выбора с {len(saved_selections)} элементами")
+{%- endif %}
+{%- for btn in buttons %}
+{%- if btn.action == 'url' %}
+{{ indent }}builder.add(InlineKeyboardButton(text={{ btn.text|format_python_text }}, url="{{ btn.url or btn.target or '#' }}"))
+{%- elif btn.action == 'selection' and allowMultipleSelection %}
+{%- set _btnVar = '_btn_' ~ loop.index %}
+{{ indent }}_btn_text = {{ btn.text|format_python_text }}
+{{ indent }}builder.add(InlineKeyboardButton(text=("✅ " if _btn_text in user_data[user_id]["multi_select_{{ nodeId }}"] else "") + _btn_text, callback_data="ms_{{ effectiveNodeId }}_{{ btn.shortButtonId or btn.target or btn.id or 'btn' }}"))
+{%- elif btn.action == 'selection' %}
+{{ indent }}builder.add(InlineKeyboardButton(text={{ btn.text|format_python_text }}, callback_data="ms_{{ effectiveNodeId }}_{{ btn.shortButtonId or btn.target or btn.id or 'btn' }}"))
+{%- elif btn.action == 'complete' and allowMultipleSelection %}
+{{ indent }}builder.add(InlineKeyboardButton(text={{ btn.text|format_python_text }}, callback_data="done_{{ effectiveNodeId }}"))
+{%- elif btn.action == 'goto' or btn.action == 'complete' %}
+{{ indent }}builder.add(InlineKeyboardButton(text={{ btn.text|format_python_text }}, callback_data="{{ btn.target or btn.id or 'no_action' }}"))
+{%- elif btn.action == 'command' %}
+{{ indent }}builder.add(InlineKeyboardButton(text={{ btn.text|format_python_text }}, callback_data="cmd_{{ (btn.target or '')|replace('/', '') or 'unknown' }}"))
+{%- else %}
+{{ indent }}builder.add(InlineKeyboardButton(text={{ btn.text|format_python_text }}, callback_data="{{ btn.id or btn.target or 'btn' }}"))
+{%- endif %}
+{%- endfor %}
+{%- if adjustStr %}
+{{ indent }}builder.adjust({{ adjustStr }})
+{%- elif keyboardLayout and keyboardLayout.autoLayout and keyboardLayout.columns %}
+{{ indent }}builder.adjust({{ keyboardLayout.columns }})
+{%- else %}
+{%- set _cols = calculateOptimalColumns(buttons, allowMultipleSelection) %}
+{{ indent }}builder.adjust({{ _cols }})
+{%- endif %}
+{{ indent }}keyboard = builder.as_markup()
+{%- elif keyboardType == 'reply' and buttons|length > 0 %}
+{{ indent }}builder = ReplyKeyboardBuilder()
+{%- if allowMultipleSelection and nodeId %}
+{{ indent }}if user_id not in user_data:
+{{ indent }}    user_data[user_id] = {}
+{{ indent }}user_data[user_id]["multi_select_{{ nodeId }}"] = []
+{{ indent }}user_data[user_id]["multi_select_node"] = "{{ nodeId }}"
+{{ indent }}user_data[user_id]["multi_select_type"] = "reply"
+{%- endif %}
+{%- for btn in buttons %}
+{%- if btn.action == 'contact' and btn.requestContact %}
+{{ indent }}builder.add(KeyboardButton(text={{ btn.text|format_python_text }}, request_contact=True))
+{%- elif btn.action == 'location' and btn.requestLocation %}
+{{ indent }}builder.add(KeyboardButton(text={{ btn.text|format_python_text }}, request_location=True))
+{%- elif btn.action == 'selection' and allowMultipleSelection %}
+{{ indent }}_btn_text = {{ btn.text|format_python_text }}
+{{ indent }}builder.add(KeyboardButton(text=("✅ " if _btn_text in user_data[user_id]["multi_select_{{ nodeId }}"] else "") + _btn_text))
+{%- else %}
+{{ indent }}builder.add(KeyboardButton(text={{ btn.text|format_python_text }}))
+{%- endif %}
+{%- endfor %}
+{%- if adjustStr %}
+{{ indent }}builder.adjust({{ adjustStr }})
+{%- elif keyboardLayout and keyboardLayout.autoLayout and keyboardLayout.columns %}
+{{ indent }}builder.adjust({{ keyboardLayout.columns }})
+{%- else %}
+{%- set _cols2 = calculateOptimalColumns(buttons, allowMultipleSelection) %}
+{{ indent }}builder.adjust({{ _cols2 }})
+{%- endif %}
+{{ indent }}keyboard = builder.as_markup(
+{{ indent }}    resize_keyboard={{ resizeKeyboard | to_python_boolean }},
+{{ indent }}    one_time_keyboard={{ oneTimeKeyboard | to_python_boolean }}
+{{ indent }})
+{%- else %}
+{{ indent }}keyboard = None
+{%- endif %}
