@@ -1,0 +1,39 @@
+
+╔══════════════════════════════════════════════════════════════╗
+║       Фаза 1 — Текст и форматирование (35 тестов)           ║
+╚══════════════════════════════════════════════════════════════╝
+
+  ✅ 01. Обычный текст — базовый случай
+  ✅ 02. Пустой messageText = ""
+  ✅ 03. Отсутствующий messageText (поле удалено)
+  ✅ 04. Очень длинный текст (5000 символов)
+  ✅ 05. Текст с двойными кавычками → экранирование
+  ✅ 06. Текст с одинарными кавычками → не ломает Python
+  ✅ 07. Текст с обратным слешем → экранирование
+  ✅ 08. Текст с переносами строк \n
+  ✅ 09. Текст с табуляцией \t
+  ✅ 10. Текст с управляющими символами (\r)
+  ✅ 11. Текст только из пробелов
+  ✅ 12. Текст с Unicode (эмодзи + CJK + арабский)
+  ✅ 13. Текст с переменной {user_name} → replace_variables_in_text
+  ✅ 14. Текст с несколькими переменными {var1} и {var2}
+  ✅ 15. formatMode: "none" → нет parse_mode
+  ✅ 16. formatMode: "html" → parse_mode="HTML"
+  ✅ 17. formatMode: "html" + все HTML-теги
+  ✅ 18. formatMode: "html" + незакрытый тег — генерация не падает
+  ✅ 19. formatMode: "html" + спецсимволы < > & в тексте
+  ✅ 20. formatMode: "markdown" → parse_mode="Markdown"
+  ✅ 21. formatMode: "markdown" + все MD-конструкции
+  ✅ 22. markdown:true + formatMode:"none" → legacy fallback → parse_mode="Markdown"
+  ✅ 23. markdown:false + formatMode:"none" → нет parse_mode
+  ✅ 24. markdown:true + formatMode:"html" → formatMode побеждает → parse_mode="HTML"
+  ✅ 25. disableNotification:true на start-узле — генерация не падает
+  ✅ 26. disableNotification:false → нет disable_notification=True
+  ✅ 27. Узел type="message" + formatMode:"html" → parse_mode="HTML"
+  ✅ 28. Два узла с разными formatMode — каждый независим
+  ✅ 29. Текст с Python-ключевыми словами (if, def, class, import)
+  ✅ 30. Текст с SQL-инъекцией — безопасная вставка
+  ✅ 31. Текст с HTML-инъекцией при formatMode:"none" — не интерпретируется
+  ✅ 32. Текст с тройными кавычками """ — не ломает Python
+  ✅ 33. Текст с Windows line endings \r\n
+  ✅ 34. messageText только из цифр
