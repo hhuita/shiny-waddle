@@ -1,0 +1,87 @@
+# Шаблон: utils.py.jinja2
+
+## Описание
+
+Генерирует Python утилитарные функции для Telegram бота:
+- `init_user_variables` — инициализация данных пользователя при регистрации
+- `init_all_user_vars` — сбор всех переменных для подстановки в текст
+- `get_user_variables` — чтение переменных из локального хранилища
+- `check_auth` — проверка авторизации
+- `is_admin` — проверка прав администратора (условно)
+- `is_private_chat` — проверка типа чата (условно)
+- `replace_variables_in_text` — подстановка `{переменная}` в текст
+
+## Параметры
+
+| Параметр | Тип | По умолчанию | Описание |
+|----------|-----|--------------|----------|
+| `userDatabaseEnabled` | `boolean` | `false` | Включена ли база данных |
+| `adminOnly` | `boolean` | `false` | Генерировать `is_admin()` |
+| `isPrivateOnly` | `boolean` | `false` | Генерировать `is_private_chat()` |
+
+## Переменные пользователя
+
+`init_user_variables(user_id, from_user)` сохраняет в `user_data`:
+
+| Переменная | Источник | Доступна в тексте |
+|---|---|---|
+| `{user_id}` | `from_user.id` | ✅ |
+| `{username}` | `from_user.username` | ✅ |
+| `{first_name}` | `from_user.first_name` | ✅ |
+| `{last_name}` | `from_user.last_name` | ✅ |
+| `{user_name}` | username или first_name или user_id | ✅ |
+| `{language_code}` | `from_user.language_code` | ✅ |
+| `{is_premium}` | `from_user.is_premium` | ✅ |
+| `{is_bot}` | `from_user.is_bot` | ✅ |
+
+## init_user_variables vs init_all_user_vars
+
+| | `init_user_variables` | `init_all_user_vars` |
+|---|---|---|
+| Когда вызывается | При регистрации (один раз) | Перед каждой отправкой сообщения |
+| Что делает | Записывает данные из `from_user` | Читает все переменные для подстановки |
+| Побочный эффект | Заполняет `user_data[user_id]` | Нет |
+| Источники | Объект `from_user` из апдейта | `user_data` + БД (если включена) |
+
+## check_auth
+
+```python
+# С БД
+async def check_auth(user_id: int) -> bool:
+    if db_pool:
+        user = await get_user_from_db(user_id)
+        return user is not None
+    return user_id in user_data
+
+# Без БД
+async def check_auth(user_id: int) -> bool:
+    return user_id in user_data
+```
+
+При `requiresAuth=true` на узле — пользователь получает `"❌ Сначала запустите бота: /start"` если не зарегистрирован.
+
+## Тесты
+
+```bash
+npx vitest run --config vitest.lib.config.ts lib/templates/utils
+```
+
+## Файлы
+
+```
+utils/
+├── utils.py.jinja2             # Шаблон
+├── utils-template.params.ts    # Типы параметров
+├── utils-template.schema.ts    # Zod схема
+├── utils-template.renderer.ts  # Функция генерации
+├── utils-template.fixture.ts   # Тестовые данные
+├── utils-template.test.ts      # Тесты (vitest)
+├── utils-template.md           # Документация
+└── index.ts                    # Публичный экспорт
+```
+
+## См. также
+
+- [`middleware.py.jinja2`](../middleware/) — `register_user_middleware` использует те же поля
+- [`start.py.jinja2`](../start/) — вызывает `init_user_variables` при регистрации
+`navigate_to_node(message, node_id, text=None, reply_markup=None)` доступна всегда как общий helper навигации и используется для перехода между узлами.

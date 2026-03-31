@@ -1,0 +1,74 @@
+{#
+  Запуск бота
+
+  @fileoverview Главная функция main() и запуск поллинга
+  @param {boolean} userDatabaseEnabled - Включена ли база данных пользователей (для инициализации БД)
+  @param {boolean} hasInlineButtons - Есть ли inline кнопки (для callback middleware)
+  @param {list} menuCommands - Список команд меню [{command, description}]
+#}
+{% if menuCommands and menuCommands | length > 0 %}
+async def set_bot_commands():
+    """Настройка меню команд для BotFather"""
+    commands = [
+{% for cmd in menuCommands %}
+        BotCommand(command="{{ cmd.command }}", description="{{ cmd.description }}"),
+{% endfor %}
+    ]
+    await bot.set_my_commands(commands)
+
+{% endif %}
+
+async def main():
+    """Главная функция запуска бота"""
+    global db_pool
+
+    def signal_handler(signum, frame):
+        print(f"⚠️ Получен сигнал {signum}, начинаем корректное завершение...")
+        import sys
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, signal_handler)
+    signal.signal(signal.SIGINT, signal_handler)
+
+    try:
+        {%- if userDatabaseEnabled %}
+        await init_database()
+        {%- endif %}
+
+        {%- if menuCommands and menuCommands | length > 0 %}
+        await set_bot_commands()
+        {%- endif %}
+
+        {%- if userDatabaseEnabled %}
+        dp.message.middleware(message_logging_middleware)
+        dp.message.outer_middleware(BotOutgoingLoggingMiddleware())
+        _wrap_bot_send_message(bot)
+        _wrap_bot_send_photo(bot)
+        _wrap_message_answer(bot)
+        {%- if hasInlineButtons %}
+        dp.callback_query.middleware(callback_query_logging_middleware)
+        {%- endif %}
+        {%- endif %}
+
+        {%- if autoRegisterUsers %}
+        dp.message.middleware(register_user_middleware)
+        {%- endif %}
+
+        await dp.start_polling(bot)
+    except KeyboardInterrupt:
+        print("⚠️ Получен сигнал остановки, завершаем работу...")
+    except SystemExit:
+        print("⚠️ Системное завершение, завершаем работу...")
+    except Exception as e:
+        logging.error(f"Ошибка: {e}")
+    finally:
+        {%- if userDatabaseEnabled %}
+        if db_pool:
+            await db_pool.close()
+        {%- endif %}
+
+        await bot.session.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
