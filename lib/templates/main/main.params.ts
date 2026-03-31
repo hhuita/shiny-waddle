@@ -1,0 +1,16 @@
+/**
+ * @fileoverview Параметры для шаблона запуска бота
+ * @module templates/main/main.params
+ */
+
+/** Параметры для генерации функции запуска бота */
+export interface MainTemplateParams {
+  /** Включена ли база данных пользователей */
+  userDatabaseEnabled?: boolean;
+  /** Есть ли inline кнопки */
+  hasInlineButtons?: boolean;
+  /** Список команд меню для BotFather */
+  menuCommands?: Array<{ command: string; description: string }>;
+  /** Автоматически регистрировать пользователей при первом обращении */
+  autoRegisterUsers?: boolean;
+}

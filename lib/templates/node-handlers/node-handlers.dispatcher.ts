@@ -1,0 +1,304 @@
+/**
+ * @fileoverview Утилита для генерации обработчиков узлов Telegram-бота
+ *
+ * Этот модуль предоставляет функции для генерации Python-кода,
+ * реализующего обработчики для различных типов узлов в графе
+ * Telegram-бота. Поддерживает команды, медиа-сообщения, действия
+ * с пользователями и сообщениями.
+ *
+ * @module generateNodeHandlers
+ */
+
+import { Node } from '@shared/schema';
+import { generateBroadcastHandler, generateStickerHandler, generateVoiceHandler, resolveMediaUrls } from './node-handlers.renderer';
+import { sortButtonsByLayout } from '../keyboard/keyboard.renderer';
+import { generateMessage } from '../message/message.renderer';
+import { generateContactHandler, generateLocationHandler } from './contact-location.renderer';
+import { generateMessageHandlerFromNode } from '../message-handler';
+/** Генератор callback-обработчика для узла пересылки сообщений */
+import { generateForwardMessageFromNode } from '../forward-message';
+import { processCodeWithAutoComments } from '../../bot-generator/core/generated-comment';
+import { generateUserHandlerFromNode } from '../user-handler';
+import { generateAnimationHandler } from '../animation-handler/animation-handler.renderer';
+import { generateAdminRightsFromNode } from '../admin-rights/admin-rights.renderer';
+import { collectSynonymEntries } from '../synonyms/synonyms.renderer';
+import { generateCommandTriggerHandlers } from '../command-trigger/command-trigger.renderer';
+import { generateTextTriggerHandlers } from '../text-trigger/text-trigger.renderer';
+import { generateConditionHandlers } from '../condition/condition.renderer';
+import { generateMediaNode } from '../media-node';
+import { generateUserInputNodeHandler } from '../user-input';
+
+/**
+ * Проверяет, использует ли текст переменные {user_ids} или {user_ids_count}
+ */
+function hasUserIdsVar(text: string): boolean {
+  return /\{user_ids(?:_count)?\}/.test(text || '');
+}
+
+/**
+ * Проверяет, является ли автопереход legacy-связью источника для `forward_message`.
+ *
+ * @param node - Исходный узел.
+ * @param nodes - Все узлы проекта.
+ * @returns `true`, если автопереход нужно пропустить в генерации.
+ */
+function isLegacyForwardSourceLink(node: Node, nodes: Node[]): boolean {
+  const targetNodeId = typeof node.data?.autoTransitionTo === 'string'
+    ? node.data.autoTransitionTo.trim()
+    : '';
+
+  if (!targetNodeId || !node.data?.enableAutoTransition) {
+    return false;
+  }
+
+  const targetNode = nodes.find((candidate) => candidate.id === targetNodeId);
+  if (!targetNode || targetNode.type !== 'forward_message') {
+    return false;
+  }
+
+  return (targetNode.data as any)?.sourceMessageNodeId === node.id;
+}
+
+/**
+ * Возвращает безопасные параметры автоперехода для генерации обработчика.
+ *
+ * @param node - Узел-источник.
+ * @param nodes - Все узлы проекта.
+ * @returns Параметры автоперехода без legacy source-link.
+ */
+function getSafeAutoTransitionParams(node: Node, nodes: Node[]): {
+  enableAutoTransition: boolean;
+  autoTransitionTo?: string;
+} {
+  if (isLegacyForwardSourceLink(node, nodes)) {
+    return {
+      enableAutoTransition: false,
+      autoTransitionTo: undefined,
+    };
+  }
+
+  return {
+    enableAutoTransition: node.data?.enableAutoTransition || false,
+    autoTransitionTo: node.data?.autoTransitionTo,
+  };
+}
+
+/**
+ * Генерирует безопасный no-op обработчик для keyboard-ноды.
+ *
+ * Keyboard-нода в новой модели используется только как отдельный узел привязки.
+ * На уровне генератора она не должна отправлять самостоятельное сообщение.
+ *
+ * @param node - Узел keyboard
+ * @returns Python-код обработчика keyboard-ноды
+ */
+function generateKeyboardHandler(node: Node): string {
+  const safeName = node.id.replace(/[^a-zA-Z0-9_]/g, '_');
+
+  return [
+    `@dp.callback_query(lambda c: c.data == "${node.id}")`,
+    `async def handle_callback_${safeName}(callback_query: types.CallbackQuery):`,
+    `    """Обработчик keyboard-ноды ${node.id} без самостоятельной отправки сообщения."""`,
+    `    try:`,
+    `        user_id = callback_query.from_user.id`,
+    `        logging.info(f"⌨️ Keyboard node ${node.id} вызвана для пользователя {user_id}")`,
+    `    except Exception as e:`,
+    `        logging.error(f"❌ Ошибка в keyboard node ${node.id}: {e}")`,
+    `        return`,
+    `    return`,
+  ].join('\n');
+}
+
+function generateCommandEntryHandler(node: Node, callbackHandlerCode: string): string {
+  const safeName = node.id.replace(/[^a-zA-Z0-9_]/g, '_');
+  const rawCommand = String(node.data?.command || '').trim();
+  const commandName = rawCommand.replace(/^\//, '') || safeName;
+  const entryHandlerName = node.type === 'start' ? 'start_handler' : `${commandName}_handler`;
+
+  return [
+    callbackHandlerCode,
+    '',
+    `@dp.message(Command("${commandName}"))`,
+    `async def ${entryHandlerName}(message: types.Message):`,
+    `    """Точка входа для команды /${commandName}, перенаправляет в callback-обработчик узла ${node.id}."""`,
+    '    class FakeCallbackQuery:',
+    '        def __init__(self, message: types.Message, data: str):',
+    '            self.from_user = message.from_user',
+    '            self.message = message',
+    '            self.data = data',
+    '            self.chat = message.chat',
+    '            self.date = message.date',
+    '            self.message_id = message.message_id',
+    '',
+    '        async def answer(self, *args, **kwargs):',
+    '            return None',
+    '',
+    `    fake_callback = FakeCallbackQuery(message, "${node.id}")`,
+    `    await handle_callback_${safeName}(fake_callback)`,
+  ].join('\n');
+}
+
+/**
+ * Генерирует обработчики для каждого узла
+ *
+ * Функция проходит по всем узлам графа и генерирует соответствующие обработчики
+ * на основе типа узла. Поддерживает различные типы узлов: команды, медиа, сообщения,
+ * действия с пользователями и сообщениями.
+ *
+ * @param nodes - Массив узлов для генерации обработчиков
+ * @param userDatabaseEnabled - Флаг, указывающий, включена ли база данных пользователей
+ * @returns Сгенерированный код обработчиков узлов
+ *
+ * @example
+ * const nodes = [{ id: 'welcome', type: 'message' }, { id: 'help-trigger', type: 'command_trigger' }];
+ * const code = generateNodeHandlers(nodes, true, true);
+ */
+export function generateNodeHandlers(nodes: Node[], userDatabaseEnabled: boolean, enableComments: boolean = true): string {
+  // Собираем код в массив строк
+  const codeLines: string[] = [];
+
+  // Создаем mediaVariablesMap для всех узлов (используется старыми обработчиками)
+
+  // Создаем массив всех ID узлов для генерации коротких ID (используется старыми обработчиками)
+
+  const buildMessageHandlerParams = (node: Node) => {
+      const autoTransition = getSafeAutoTransitionParams(node, nodes);
+      const media = resolveMediaUrls(node.data);
+      return {
+        nodeId: node.id,
+        messageText: node.data?.messageText || '',
+        adminOnly: node.data?.adminOnly || false,
+        requiresAuth: node.data?.requiresAuth || false,
+        userDatabaseEnabled,
+        allowMultipleSelection: node.data?.allowMultipleSelection || false,
+        multiSelectVariable: node.data?.multiSelectVariable,
+        buttons: sortButtonsByLayout(node.data?.buttons || [], node.data?.keyboardLayout),
+        keyboardType: node.data?.keyboardType || 'none',
+        keyboardLayout: node.data?.keyboardLayout,
+        oneTimeKeyboard: node.data?.oneTimeKeyboard ?? false,
+        resizeKeyboard: node.data?.resizeKeyboard ?? true,
+        enableAutoTransition: autoTransition.enableAutoTransition,
+        autoTransitionTo: autoTransition.autoTransitionTo,
+        collectUserInput: node.data?.collectUserInput || false,
+        enableTextInput: node.data?.enableTextInput ?? true,
+        enablePhotoInput: node.data?.enablePhotoInput || false,
+        enableVideoInput: node.data?.enableVideoInput || false,
+        enableAudioInput: node.data?.enableAudioInput || false,
+        enableDocumentInput: node.data?.enableDocumentInput || false,
+        inputVariable: node.data?.inputVariable || 'input',
+        inputTargetNodeId: node.data?.inputTargetNodeId || '',
+        minLength: node.data?.minLength ?? 0,
+        maxLength: node.data?.maxLength ?? 0,
+        appendVariable: node.data?.appendVariable ?? false,
+        validationType: (node.data as any)?.validationType || 'none',
+        retryMessage: (node.data as any)?.retryMessage || 'Пожалуйста, попробуйте еще раз.',
+        successMessage: node.data?.successMessage || '',
+        saveToDatabase: node.data?.saveToDatabase ?? true,
+        photoInputVariable: node.data?.photoInputVariable || '',
+        videoInputVariable: node.data?.videoInputVariable || '',
+        audioInputVariable: node.data?.audioInputVariable || '',
+        documentInputVariable: node.data?.documentInputVariable || '',
+        formatMode: (['html', 'markdown', 'none'].includes(node.data?.formatMode)) ? node.data.formatMode : (node.data?.markdown ? 'markdown' : 'none'),
+        imageUrl: media.imageUrl,
+        documentUrl: media.documentUrl,
+        videoUrl: media.videoUrl,
+        audioUrl: media.audioUrl,
+        attachedMedia: media.attachedMediaUrls,
+        enableConditionalMessages: node.data?.enableConditionalMessages || false,
+        conditionalMessages: node.data?.conditionalMessages || [],
+        fallbackMessage: node.data?.fallbackMessage,
+        synonymEntries: collectSynonymEntries([node]),
+        hasUserIdsVariable: hasUserIdsVar(node.data?.messageText || ''),
+        hasHideAfterClickIncoming: nodes.some((n: Node) =>
+          (n.data?.buttons || []).some((btn: any) => btn.hideAfterClick === true && btn.target === node.id)
+        ),
+      };
+  };
+
+  const nodeHandlers: Record<string, (node: Node) => string> = {
+    message: (node) => generateMessage(buildMessageHandlerParams(node)),
+    start: (node) => generateCommandEntryHandler(node, generateMessage(buildMessageHandlerParams(node))),
+    command: (node) => generateCommandEntryHandler(node, generateMessage(buildMessageHandlerParams(node))),
+    sticker: generateStickerHandler,
+    voice: generateVoiceHandler,
+    animation: (node) => generateAnimationHandler({
+      nodeId: node.id,
+      animationUrl: node.data?.animationUrl || '',
+    }),
+    location: generateLocationHandler,
+    contact: generateContactHandler,
+    pin_message: generateMessageHandlerFromNode,
+    unpin_message: generateMessageHandlerFromNode,
+    delete_message: generateMessageHandlerFromNode,
+    /** Обработчик узла пересылки сообщений */
+    forward_message: generateForwardMessageFromNode,
+    ban_user: generateUserHandlerFromNode,
+    unban_user: generateUserHandlerFromNode,
+    mute_user: generateUserHandlerFromNode,
+    unmute_user: generateUserHandlerFromNode,
+    kick_user: generateUserHandlerFromNode,
+    promote_user: generateUserHandlerFromNode,
+    demote_user: generateUserHandlerFromNode,
+    admin_rights: generateAdminRightsFromNode,
+    broadcast: (node) => generateBroadcastHandler(node, nodes, enableComments),
+    keyboard: generateKeyboardHandler,
+    input: generateUserInputNodeHandler,
+    media: (node) => generateMediaNode({
+      ...getSafeAutoTransitionParams(node, nodes),
+      nodeId: node.id,
+      attachedMedia: node.data?.attachedMedia || [],
+    }),
+  };
+
+  // --- Обработчики командных триггеров ---
+  const commandTriggerCode = generateCommandTriggerHandlers(nodes);
+  if (commandTriggerCode) {
+    codeLines.push('\n# Обработчики командных триггеров');
+    commandTriggerCode.split('\n').forEach(line => codeLines.push(line));
+  }
+
+  // --- Обработчики текстовых триггеров ---
+  const textTriggerCode = generateTextTriggerHandlers(nodes);
+  if (textTriggerCode) {
+    codeLines.push('\n# Обработчики текстовых триггеров');
+    textTriggerCode.split('\n').forEach(line => codeLines.push(line));
+  }
+
+  // --- Обработчики узлов условия ---
+  const conditionCode = generateConditionHandlers(nodes);
+  if (conditionCode) {
+    codeLines.push('\n# Обработчики узлов условия');
+    conditionCode.split('\n').forEach(line => codeLines.push(line));
+  }
+
+  nodes.forEach((node: Node) => {
+    // Пропускаем триггеры — они уже обработаны выше
+    if (node.type === 'command_trigger' || node.type === 'text_trigger') {
+      return;
+    }
+
+    // Пропускаем condition-узлы — они уже обработаны выше
+    if (node.type === 'condition') return;
+
+    codeLines.push(`\n# @@NODE_START:${node.id}@@\n`);
+
+    const handler = nodeHandlers[node.type];
+    if (handler) {
+      const handlerCode = handler(node);
+      // Разбиваем код обработчика на строки и добавляем в codeLines
+      handlerCode.split('\n').forEach(line => codeLines.push(line));
+    } else {
+      codeLines.push(`    # Нет обработчика для узла типа ${node.type}`);
+    }
+
+    codeLines.push(`# @@NODE_END:${node.id}@@`);
+  });
+
+  // Применяем автоматическое добавление комментариев ко всему коду, если включена генерация комментариев
+  if (enableComments) {
+    processCodeWithAutoComments(codeLines, 'generate-node-handlers.ts');
+  }
+
+  // Собираем финальный код из обработанных строк
+  return codeLines.join('\n');
+}
