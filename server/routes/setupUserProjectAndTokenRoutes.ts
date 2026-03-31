@@ -1,0 +1,37 @@
+/**
+ * @fileoverview Модуль для настройки маршрутов управления проектами и токенами пользователя
+ *
+ * Этот модуль предоставляет функцию для настройки маршрутов, позволяющие пользователям
+ * управлять своими проектами и токенами ботов.
+ *
+ * @module setupUserProjectAndTokenRoutes
+ */
+
+import type { Express } from "express";
+import { getProjectsHandler } from "./userProjectsTokens/handlers/projects/getProjectsHandler";
+import { createProjectHandler } from "./userProjectsTokens/handlers/projects/createProjectHandler";
+import { updateProjectHandler } from "./userProjectsTokens/handlers/projects/updateProjectHandler";
+import { deleteProjectHandler } from "./userProjectsTokens/handlers/projects/deleteProjectHandler";
+import { getTokensHandler } from "./userProjectsTokens/handlers/tokens/getTokensHandler";
+import { createTokenHandler } from "./userProjectsTokens/handlers/tokens/createTokenHandler";
+import { updateTokenHandler } from "./userProjectsTokens/handlers/tokens/updateTokenHandler";
+import { deleteTokenHandler } from "./userProjectsTokens/handlers/tokens/deleteTokenHandler";
+
+/**
+ * Настраивает маршруты управления проектами и токенами пользователя
+ *
+ * @function setupUserProjectAndTokenRoutes
+ * @param {Express} app - Экземпляр приложения Express
+ * @returns {void}
+ */
+export function setupUserProjectAndTokenRoutes(app: Express): void {
+    app.get("/api/user/projects", getProjectsHandler);
+    app.post("/api/user/projects", createProjectHandler);
+    app.patch("/api/user/projects/:id", updateProjectHandler);
+    app.delete("/api/user/projects/:id", deleteProjectHandler);
+
+    app.get("/api/user/tokens", getTokensHandler);
+    app.post("/api/user/tokens", createTokenHandler);
+    app.patch("/api/user/tokens/:id", updateTokenHandler);
+    app.delete("/api/user/tokens/:id", deleteTokenHandler);
+}
